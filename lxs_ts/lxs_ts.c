@@ -314,6 +314,11 @@ static int __used lxs_ts_suspend(struct lxs_ts *ts)
 	//	queue_delayed_work(ts->wq, &ts->after_probe.start, 0);
 		return 0;
 	}
+
+	if (!ts->probe_done) {
+		t_dev_info(ts->dev, "%s: after_probe not done yet\n", __func__);
+		return 0;
+	}
 #else
 	if (!ts->probe_done) {
 		t_dev_err(ts->dev, "%s: probe failed\n", __func__);
@@ -350,6 +355,11 @@ static int __used lxs_ts_resume(struct lxs_ts *ts)
 	if (!ts->probe_done && ts->after_probe.err) {
 		t_dev_err(ts->dev, "%s: probe failed. Do after_probe\n", __func__);
 		queue_delayed_work(ts->wq, &ts->after_probe.start, 0);
+		return 0;
+	}
+
+	if (!ts->probe_done) {
+		t_dev_info(ts->dev, "%s: after_probe not done yet\n", __func__);
 		return 0;
 	}
 #else
@@ -432,7 +442,7 @@ static void lxs_panel_notifier_callback(enum panel_event_notifier_tag tag,
 	}
 }
 static struct drm_panel *active_panel;
-static void lxs_register_for_panel_events(struct device_node *dp,
+static int lxs_register_for_panel_events(struct device_node *dp,
 					struct lxs_ts *ts)
 {
 	void *cookie;
@@ -440,13 +450,15 @@ static void lxs_register_for_panel_events(struct device_node *dp,
 			PANEL_EVENT_NOTIFIER_CLIENT_PRIMARY_TOUCH, active_panel,
 			&lxs_panel_notifier_callback, ts);
 
-	if (!cookie) {
+	if (IS_ERR(cookie)) {
 		pr_err("Failed to register for panel events %ld\n",  PTR_ERR(cookie) );
-		return;
+		return PTR_ERR(cookie);
 	}
 	printk("Registered for panel notifications panel: %s\n",
 			active_panel->dev->of_node->name);
 	ts->notifier_cookie = cookie;
+
+	return 0;
 }
 static int check_dt(struct device_node *np)
 {
@@ -471,28 +483,35 @@ static int check_dt(struct device_node *np)
 
 	return PTR_ERR(panel);
 }
-/*
-static inline int lxs_ts_init_pm(struct lxs_ts *ts)
+static int lxs_ts_init_pm(struct lxs_ts *ts)
 {
-	int ret = 0;
+	int ret;
 
-	t_dev_info(ts->dev, "init drm_notif\n");
+	t_dev_info(ts->dev, "init panel_event_notifier\n");
 
-	ts->drm_notif.notifier_call = drm_notifier_callback;
+	ret = check_dt(ts->dev->of_node);
+	if (ret) {
+		t_dev_err(ts->dev, "failed to find active panel, %d\n", ret);
+		return ret;
+	}
 
-	ret = drm_register_client(&ts->drm_notif);
-	if (ret)
-		t_dev_err(ts->dev, "Unable to register drm_notifier: %d\n", ret);
+	if (!active_panel) {
+		t_dev_err(ts->dev, "no active panel\n");
+		return -ENODEV;
+	}
 
-	return ret;
+	return lxs_register_for_panel_events(ts->dev->of_node, ts);
 }
 
-static inline void lxs_ts_free_pm(struct lxs_ts *ts)
+static void lxs_ts_free_pm(struct lxs_ts *ts)
 {
-	t_dev_info(ts->dev, "free drm_notif\n");
+	t_dev_info(ts->dev, "free panel_event_notifier\n");
 
-	drm_unregister_client(&ts->drm_notif);
-}*/
+	if (ts->notifier_cookie) {
+		panel_event_notifier_unregister(ts->notifier_cookie);
+		ts->notifier_cookie = NULL;
+	}
+}
 #elif defined(__LXS_CONFIG_FB)
 static int lxs_ts_fb_notifier_cb(
 			struct notifier_block *self,
@@ -2550,15 +2569,6 @@ static int lxs_ts_setup(struct lxs_ts *ts)
 	return 0;
 }
 
-void some_function(struct lxs_ts *ts)  
-
-{  
-
-    struct device_node *np = ts->dev->of_node; 
-    lxs_register_for_panel_events(np, ts);  
-
-}
-
 static void lxs_ts_unset(struct lxs_ts *ts)
 {
 	if (ts->dev->of_node && ts->plat_data) {
@@ -2785,18 +2795,13 @@ int lxs_ts_probe(struct lxs_ts *ts)
 		t_dev_err(ts->dev, "failed to init sysfs, %d\n", ret);
 		goto out_init_sysfs;
 	}
-	check_dt(ts->dev->of_node);
-/*
+
 	ret = lxs_ts_init_pm(ts);
 	if (ret) {
 		t_dev_err(ts->dev, "failed to init pm\n");
-		goto out_init_pm;
+		goto out_init_sysfs;
 	}
-*/
-	//if (ts->touch_environment && !strcmp(ts->touch_environment, "pvm")) {
-		some_function(ts);
-		t_dev_info(ts->dev, "LXS Touch drm Start\n");
-	//}
+
 	lxs_hal_activate(ts);
 
 #if defined(__SOMC_CUSTOM_POWER_CTRL)
@@ -2886,9 +2891,8 @@ void lxs_ts_remove(struct lxs_ts *ts, int is_shutdown)
 
 	lxs_hal_deactivate(ts);
 
-	//lxs_ts_free_pm(ts);
-	if (ts->notifier_cookie)
-		panel_event_notifier_unregister(ts->notifier_cookie);
+	lxs_ts_free_pm(ts);
+
 	lxs_ts_free_sysfs(ts);
 
 	lxs_ts_free_irq(ts);

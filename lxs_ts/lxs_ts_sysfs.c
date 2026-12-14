@@ -1845,6 +1845,25 @@ static ssize_t store_dbg_watchdog_time(struct device *dev,
 static TS_ATTR(dbg_watchdog_time, NULL, store_dbg_watchdog_time);
 #endif	/* __LXS_SUPPORT_WATCHDOG */
 
+#if defined(__SOMC_CUSTOM_AFTER_PROBE)
+static ssize_t after_probe_start_store(struct device *dev,
+				const char *buf, size_t count)
+{
+	struct lxs_ts *ts = dev_get_drvdata(dev);
+
+	t_dev_info(dev, "after probe start \n");
+	if (ts->probe_done) {
+		t_dev_info(dev, "already post probed, need reboot\n");
+	} else {
+		t_dev_info(dev, "start init work\n");
+		queue_delayed_work(ts->wq, &ts->after_probe.start, 0);
+	}
+
+	return count;
+}
+static TS_ATTR(after_probe, NULL, after_probe_start_store);
+#endif	/* __SOMC_CUSTOM_AFTER_PROBE */
+
 #if defined(__LXS_SUPPORT_NEW_SYSFS_ATTR)
 static struct attribute *lxs_ts_attr_default_attrs[] = {
 #else
@@ -1908,6 +1927,9 @@ static struct attribute *lxs_ts_attr_default[] = {
 	__ts_attr_def(enable_prox)
 #endif
 	__ts_attr_def(enable_sleep)
+#if defined(__SOMC_CUSTOM_AFTER_PROBE)
+	__ts_attr_def(after_probe)
+#endif
 	/* */
 	NULL,
 };

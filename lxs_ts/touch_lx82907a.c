@@ -609,25 +609,6 @@ static ssize_t show_wet_mode(struct device *dev, char *buf)
 static TS_ATTR(wet_mode, show_wet_mode, NULL);
 #endif	/* __LXS_SUPPORT_FILTER_CON */
 
-#if defined(__SOMC_CUSTOM_AFTER_PROBE)
-static ssize_t after_probe_start_store(struct device *dev,
-				const char *buf, size_t count)
-{
-	struct lxs_ts *ts = dev_get_drvdata(dev);
-
-	t_dev_info(dev, "after probe start \n");
-	if (ts->probe_done) {
-		t_dev_info(dev, "already post probed, need reboot\n");
-	} else {
-		t_dev_info(dev, "start init work\n");
-		queue_delayed_work(ts->wq, &ts->after_probe.start, 0);
-	}
-
-	return count;
-}
-static TS_ATTR(after_probe, NULL, after_probe_start_store);
-#endif	/* __SOMC_CUSTOM_AFTER_PROBE */
-
 #if defined(__SOMC_CUSTOM_INPUT_CTRL)
 static ssize_t show_rejection_mode(struct device *dev, char *buf)
 {
@@ -843,9 +824,6 @@ static struct attribute *lxs_ts_attr_add[] = {
 	__ts_attr_def(wet_mode)
 #endif
 	/* */
-#if defined(__SOMC_CUSTOM_AFTER_PROBE)
-	__ts_attr_def(after_probe)
-#endif
 #if defined(__SOMC_CUSTOM_INPUT_CTRL)
 	__ts_attr_def(range_changer)
 	__ts_attr_def(orientation_change)
