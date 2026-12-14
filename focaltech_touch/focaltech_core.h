@@ -223,6 +223,8 @@ struct fts_ts_data {
     struct workqueue_struct *ts_workqueue;
     struct work_struct resume_work;
     struct work_struct notifier_work;
+    struct device *after_probe_dev;
+    struct work_struct after_probe_work;
     struct delayed_work esdcheck_work;
     struct delayed_work prc_work;
     struct delayed_work fwdbg_work;
@@ -246,6 +248,7 @@ struct fts_ts_data {
     bool pm_suspend;
 #endif
     bool fw_in_esd_reset;
+    bool probe_done;
     bool suspended;
     bool need_work_in_suspend;
     bool fw_loading;

@@ -2236,58 +2236,11 @@ static int fts_notifier_callback_exit(struct fts_ts_data *ts_data)
 }
 
 
-int fts_ts_probe_entry(struct fts_ts_data *ts_data)
+static int fts_ts_after_probe(struct fts_ts_data *ts_data)
 {
     int ret = 0;
 
     FTS_FUNC_ENTER();
-    FTS_INFO("%s", FTS_DRIVER_VERSION);
-    fts_data = ts_data;
-    ts_data->pdata = kzalloc(sizeof(struct fts_ts_platform_data), GFP_KERNEL);
-    if (!ts_data->pdata) {
-        FTS_ERROR("allocate memory for platform_data fail");
-        return -ENOMEM;
-    }
-
-    ret = fts_parse_dt(ts_data->dev, ts_data->pdata);
-    if (ret) {
-        FTS_ERROR("device-tree parse fail");
-    }
-
-    ts_data->ts_workqueue = create_singlethread_workqueue("fts_wq");
-    if (!ts_data->ts_workqueue) {
-        FTS_ERROR("create fts workqueue fail");
-    } else {
-        INIT_WORK(&ts_data->resume_work, fts_resume_work);
-    }
-    spin_lock_init(&ts_data->irq_lock);
-    mutex_init(&ts_data->report_mutex);
-    mutex_init(&ts_data->bus_lock);
-    init_waitqueue_head(&ts_data->ts_waitqueue);
-#if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 4, 0))
-    wakeup_source_init(&ts_data->ws, "fts_ws");
-    ts_data->p_ws = &ts_data->ws;
-#else
-    ts_data->p_ws = wakeup_source_register(ts_data->dev, "fts_ws");
-#endif
-
-    ret = fts_bus_init(ts_data);
-    if (ret) {
-        FTS_ERROR("bus initialize fail");
-        goto err_bus_init;
-    }
-
-    ret = fts_buffer_init(ts_data);
-    if (ret) {
-        FTS_ERROR("buffer init fail");
-        goto err_bus_init;
-    }
-
-    ret = fts_gpio_configure(ts_data);
-    if (ret) {
-        FTS_ERROR("configure the gpios fail");
-        goto err_gpio_config;
-    }
 
     ret = fts_power_init(ts_data);
     if (ret) {
@@ -2372,15 +2325,12 @@ int fts_ts_probe_entry(struct fts_ts_data *ts_data)
         FTS_ERROR("init fw upgrade fail");
     }
 
-#if IS_ENABLED(CONFIG_PM) && FTS_PATCH_COMERR_PM
-    init_completion(&ts_data->pm_completion);
-    ts_data->pm_suspend = false;
-#endif
-
     ret = fts_notifier_callback_init(ts_data);
     if (ret) {
         FTS_ERROR("init notifier callback fail");
     }
+
+    ts_data->probe_done = true;
 
     FTS_FUNC_EXIT();
     return 0;
@@ -2414,6 +2364,129 @@ err_power_init:
 #if FTS_POWER_SOURCE_CUST_EN
     fts_power_source_exit(ts_data);
 #endif
+
+    FTS_FUNC_EXIT();
+    return ret;
+}
+
+static void fts_after_probe_work(struct work_struct *work)
+{
+    struct fts_ts_data *ts_data = container_of(work, struct fts_ts_data,
+                                  after_probe_work);
+    int ret = 0;
+
+    if (ts_data->probe_done) {
+        FTS_INFO("after probe already done");
+        return;
+    }
+
+    FTS_INFO("after probe start");
+    ret = fts_ts_after_probe(ts_data);
+    if (ret)
+        FTS_ERROR("after probe fail, ret=%d", ret);
+    else
+        FTS_INFO("after probe done");
+}
+
+static ssize_t fts_after_probe_store(struct device *dev,
+                                     struct device_attribute *attr,
+                                     const char *buf, size_t count)
+{
+    struct fts_ts_data *ts_data = dev_get_drvdata(dev);
+
+    if (ts_data->probe_done) {
+        FTS_INFO("already post probed, need reboot");
+    } else {
+        FTS_INFO("start after probe work");
+        queue_work(ts_data->ts_workqueue, &ts_data->after_probe_work);
+    }
+
+    return count;
+}
+static DEVICE_ATTR(after_probe, 0220, NULL, fts_after_probe_store);
+
+static struct attribute *fts_after_probe_attrs[] = {
+    &dev_attr_after_probe.attr,
+    NULL,
+};
+ATTRIBUTE_GROUPS(fts_after_probe);
+
+int fts_ts_probe_entry(struct fts_ts_data *ts_data)
+{
+    int ret = 0;
+
+    FTS_FUNC_ENTER();
+    FTS_INFO("%s", FTS_DRIVER_VERSION);
+    fts_data = ts_data;
+    ts_data->pdata = kzalloc(sizeof(struct fts_ts_platform_data), GFP_KERNEL);
+    if (!ts_data->pdata) {
+        FTS_ERROR("allocate memory for platform_data fail");
+        return -ENOMEM;
+    }
+
+    ret = fts_parse_dt(ts_data->dev, ts_data->pdata);
+    if (ret) {
+        FTS_ERROR("device-tree parse fail");
+    }
+
+    INIT_WORK(&ts_data->resume_work, fts_resume_work);
+    INIT_WORK(&ts_data->after_probe_work, fts_after_probe_work);
+    spin_lock_init(&ts_data->irq_lock);
+    mutex_init(&ts_data->report_mutex);
+    mutex_init(&ts_data->bus_lock);
+    init_waitqueue_head(&ts_data->ts_waitqueue);
+#if IS_ENABLED(CONFIG_PM) && FTS_PATCH_COMERR_PM
+    init_completion(&ts_data->pm_completion);
+    ts_data->pm_suspend = false;
+#endif
+#if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 4, 0))
+    wakeup_source_init(&ts_data->ws, "fts_ws");
+    ts_data->p_ws = &ts_data->ws;
+#else
+    ts_data->p_ws = wakeup_source_register(ts_data->dev, "fts_ws");
+#endif
+
+    ts_data->ts_workqueue = create_singlethread_workqueue("fts_wq");
+    if (!ts_data->ts_workqueue) {
+        FTS_ERROR("create fts workqueue fail");
+        ret = -ENOMEM;
+        goto err_bus_init;
+    }
+
+    ret = fts_bus_init(ts_data);
+    if (ret) {
+        FTS_ERROR("bus initialize fail");
+        goto err_bus_init;
+    }
+
+    ret = fts_buffer_init(ts_data);
+    if (ret) {
+        FTS_ERROR("buffer init fail");
+        goto err_bus_init;
+    }
+
+    ret = fts_gpio_configure(ts_data);
+    if (ret) {
+        FTS_ERROR("configure the gpios fail");
+        goto err_gpio_config;
+    }
+
+    ts_data->after_probe_dev = device_create_with_groups(&input_class, NULL,
+                               MKDEV(0, 0), ts_data, fts_after_probe_groups,
+                               FTS_DRIVER_NAME "_input");
+    if (IS_ERR(ts_data->after_probe_dev)) {
+        ret = PTR_ERR(ts_data->after_probe_dev);
+        ts_data->after_probe_dev = NULL;
+        FTS_ERROR("create after_probe node fail, ret=%d", ret);
+        goto err_after_probe_node;
+    }
+
+    FTS_INFO("waiting for after_probe trigger from userspace");
+
+    FTS_FUNC_EXIT();
+    return 0;
+
+err_after_probe_node:
     if (gpio_is_valid(ts_data->pdata->avdd_gpio))
         gpio_free(ts_data->pdata->avdd_gpio);
     if (gpio_is_valid(ts_data->pdata->reset_gpio))
@@ -2429,7 +2502,6 @@ err_bus_init:
 #else
     wakeup_source_unregister(ts_data->p_ws);
 #endif
-    cancel_work_sync(&ts_data->resume_work);
     if (ts_data->ts_workqueue) destroy_workqueue(ts_data->ts_workqueue);
     kfree_safe(ts_data->bus_tx_buf);
     kfree_safe(ts_data->bus_rx_buf);
@@ -2442,25 +2514,46 @@ err_bus_init:
 int fts_ts_remove_entry(struct fts_ts_data *ts_data)
 {
     FTS_FUNC_ENTER();
-    cancel_work_sync(&ts_data->resume_work);
-    fts_notifier_callback_exit(ts_data);
-    free_irq(ts_data->irq, ts_data);
-    fts_fwupg_exit(ts_data);
-    fts_esdcheck_exit(ts_data);
-    fts_test_exit(ts_data);
+    device_unregister(ts_data->after_probe_dev);
+    cancel_work_sync(&ts_data->after_probe_work);
+
+    if (ts_data->probe_done) {
+        cancel_work_sync(&ts_data->resume_work);
+        fts_notifier_callback_exit(ts_data);
+        free_irq(ts_data->irq, ts_data);
+        fts_fwupg_exit(ts_data);
+        fts_esdcheck_exit(ts_data);
+        fts_test_exit(ts_data);
 #if FTS_PSENSOR_EN
-    fts_proximity_exit(ts_data);
+        fts_proximity_exit(ts_data);
 #endif
-    fts_gesture_exit(ts_data);
-    fts_ex_mode_exit(ts_data);
-    fts_point_report_check_exit(ts_data);
-    fts_remove_sysfs(ts_data);
-    fts_release_apk_debug_channel(ts_data);
-    fts_fwdbg_exit(ts_data);
-    input_unregister_device(ts_data->input_dev);
+        fts_gesture_exit(ts_data);
+        fts_ex_mode_exit(ts_data);
+        fts_point_report_check_exit(ts_data);
+        fts_remove_sysfs(ts_data);
+        fts_release_apk_debug_channel(ts_data);
+        fts_fwdbg_exit(ts_data);
+        input_unregister_device(ts_data->input_dev);
 #if FTS_PEN_EN
-    input_unregister_device(ts_data->pen_dev);
+        input_unregister_device(ts_data->pen_dev);
 #endif
+
+#if FTS_PINCTRL_EN
+        if (ts_data->pinctrl) {
+            if (ts_data->pins_release) {
+                pinctrl_select_state(ts_data->pinctrl, ts_data->pins_release);
+            }
+            devm_pinctrl_put(ts_data->pinctrl);
+            ts_data->pinctrl = NULL;
+        }
+#endif
+
+#if FTS_POWER_SOURCE_CUST_EN
+        fts_power_source_exit(ts_data);
+#endif
+        ts_data->probe_done = false;
+    }
+
     if (ts_data->ts_workqueue) destroy_workqueue(ts_data->ts_workqueue);
     if (gpio_is_valid(ts_data->pdata->avdd_gpio))
         gpio_free(ts_data->pdata->avdd_gpio);
@@ -2469,19 +2562,6 @@ int fts_ts_remove_entry(struct fts_ts_data *ts_data)
     if (gpio_is_valid(ts_data->pdata->irq_gpio))
         gpio_free(ts_data->pdata->irq_gpio);
 
-#if FTS_PINCTRL_EN
-    if (ts_data->pinctrl) {
-        if (ts_data->pins_release) {
-            pinctrl_select_state(ts_data->pinctrl, ts_data->pins_release);
-        }
-        devm_pinctrl_put(ts_data->pinctrl);
-        ts_data->pinctrl = NULL;
-    }
-#endif
-
-#if FTS_POWER_SOURCE_CUST_EN
-    fts_power_source_exit(ts_data);
-#endif
 #if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 4, 0))
     wakeup_source_trash(&ts_data->ws);
     ts_data->p_ws = NULL;
